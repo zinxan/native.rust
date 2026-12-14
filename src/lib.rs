@@ -3,6 +3,7 @@
 
 mod delivery;
 mod event;
+mod queue;
 #[cfg(feature = "axum")]
 mod web;
 
@@ -61,7 +62,7 @@ impl Config {
         }
     }
 
-    fn validate(&mut self) -> Result<(), Error> {
+    fn validate(&mut self) -> Result<bool, Error> {
         if self.key.is_empty() || !self.key.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(Error::Key);
         }
@@ -91,7 +92,7 @@ impl Config {
         {
             return Err(Error::Metadata);
         }
-        Ok(())
+        Ok(local)
     }
 }
 
@@ -101,11 +102,11 @@ fn setting(name: &'static str) -> Result<Option<String>, Error> {
         .transpose()
 }
 
-/// Clones share a bounded, in-memory background sender.
+/// Clones share bounded, independent senders for errors and optional request telemetry.
 #[derive(Clone)]
 pub struct Client {
     config: Arc<Config>,
-    queue: delivery::Queue,
+    queue: queue::Queue,
     request: Option<Arc<event::Request>>,
 }
 
@@ -125,11 +126,11 @@ impl Client {
         Self::new(config)
     }
 
-    /// Start one worker. Dropping the last client disconnects it after pending work.
+    /// Start delivery. Dropping the last client disconnects the workers after pending work.
     pub fn new(mut config: Config) -> Result<Self, Error> {
-        config.validate()?;
+        let local = config.validate()?;
         let config = Arc::new(config);
-        let queue = delivery::Queue::start(config.clone())?;
+        let queue = queue::Queue::start(config.clone(), local)?;
         Ok(Self {
             config,
             queue,

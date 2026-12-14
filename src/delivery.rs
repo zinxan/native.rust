@@ -1,11 +1,6 @@
-use crate::{Config, Error};
-use crossbeam_channel::{Receiver, Sender, bounded};
+use crate::Config;
 use serde::Deserialize;
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -20,64 +15,10 @@ pub struct Report {
     pub dropped: u64,
 }
 
-#[derive(Clone)]
-pub(crate) struct Queue {
-    tx: Sender<Job>,
-    dropped: Arc<AtomicU64>,
-}
-
-enum Job {
-    Send(Submission),
-    Flush(Sender<Report>),
-}
-
 pub(crate) enum Submission {
     Occurrence(Uuid, Vec<u8>),
     #[cfg(feature = "axum")]
-    Activity(Vec<u8>),
-}
-
-impl Queue {
-    pub fn start(config: Arc<Config>) -> Result<Self, Error> {
-        let (tx, rx) = bounded(128);
-        let dropped = Arc::new(AtomicU64::new(0));
-        let counter = dropped.clone();
-        thread::Builder::new()
-            .name("nativewatch".into())
-            .spawn(move || run(&config, rx, counter))?;
-        Ok(Self { tx, dropped })
-    }
-
-    pub fn submit(&self, submission: Submission) -> Result<(), Error> {
-        self.tx.try_send(Job::Send(submission)).map_err(|err| {
-            if err.is_full() {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
-                Error::Full
-            } else {
-                Error::Closed
-            }
-        })
-    }
-
-    pub fn flush(&self, timeout: Duration) -> Result<Report, Error> {
-        let start = Instant::now();
-        let (tx, rx) = bounded(1);
-        self.tx.send_timeout(Job::Flush(tx), timeout).map_err(|e| {
-            if e.is_timeout() {
-                Error::Timeout
-            } else {
-                Error::Closed
-            }
-        })?;
-        rx.recv_timeout(timeout.saturating_sub(start.elapsed()))
-            .map_err(|e| {
-                if e.is_timeout() {
-                    Error::Timeout
-                } else {
-                    Error::Closed
-                }
-            })
-    }
+    Activity(Vec<u8>, u32),
 }
 
 enum Outcome {
@@ -87,28 +28,38 @@ enum Outcome {
     Retry(Duration),
 }
 
-fn run(config: &Config, rx: Receiver<Job>, dropped: Arc<AtomicU64>) {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(5)))
-        .user_agent(concat!("nativewatch-rust/", env!("CARGO_PKG_VERSION")))
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .build()
-        .into();
-    let mut report = Report::default();
-    let mut resume = Instant::now();
-    for job in rx {
-        let item = match job {
-            Job::Flush(reply) => {
-                report.dropped = dropped.load(Ordering::Relaxed);
-                let _ = reply.send(report);
-                continue;
-            }
-            Job::Send(item) => item,
+pub(crate) struct Delivery {
+    agent: ureq::Agent,
+    resume: Instant,
+    pub report: Report,
+}
+
+impl Delivery {
+    pub fn new(local: bool) -> Self {
+        let mut builder = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(5)))
+            .user_agent(concat!("nativewatch-rust/", env!("CARGO_PKG_VERSION")))
+            .http_status_as_error(false)
+            .max_redirects(0);
+        if local {
+            builder = builder.proxy(None);
+        }
+        Self {
+            agent: builder.build().into(),
+            resume: Instant::now(),
+            report: Report::default(),
+        }
+    }
+
+    pub fn deliver(&mut self, config: &Config, item: Submission) {
+        let count = match &item {
+            Submission::Occurrence(..) => 1,
+            #[cfg(feature = "axum")]
+            Submission::Activity(_, n) => u64::from(*n),
         };
         let mut result = Outcome::Failed;
         for _ in 0..2 {
-            let wait = resume.saturating_duration_since(Instant::now());
+            let wait = self.resume.saturating_duration_since(Instant::now());
             // Never hold up shutdown for a long server throttle.
             if wait > Duration::from_secs(2) {
                 break;
@@ -116,21 +67,21 @@ fn run(config: &Config, rx: Receiver<Job>, dropped: Arc<AtomicU64>) {
             if !wait.is_zero() {
                 thread::sleep(wait);
             }
-            result = send(&agent, config, &item);
+            result = send(&self.agent, config, &item);
             match result {
                 Outcome::Retry(delay) => {
                     let Some(until) = Instant::now().checked_add(delay) else {
                         break;
                     };
-                    resume = until;
+                    self.resume = until;
                 }
                 _ => break,
             }
         }
         match result {
-            Outcome::Accepted => report.accepted += 1,
-            Outcome::Rejected => report.rejected += 1,
-            _ => report.failed += 1,
+            Outcome::Accepted => self.report.accepted += count,
+            Outcome::Rejected => self.report.rejected += count,
+            _ => self.report.failed += count,
         }
     }
 }
@@ -147,7 +98,7 @@ fn send(agent: &ureq::Agent, config: &Config, item: &Submission) -> Outcome {
     let (path, body) = match item {
         Submission::Occurrence(_, bytes) => ("occurrences", bytes),
         #[cfg(feature = "axum")]
-        Submission::Activity(bytes) => ("activities", bytes),
+        Submission::Activity(bytes, _) => ("activities", bytes),
     };
     let Ok(mut res) = agent
         .post(format!("{}/api/v1/{path}", config.url))
@@ -170,7 +121,7 @@ fn send(agent: &ureq::Agent, config: &Config, item: &Submission) -> Outcome {
         202 => match (item, receipt) {
             (Submission::Occurrence(id, _), Some(r)) if r.id == Some(*id) => Outcome::Accepted,
             #[cfg(feature = "axum")]
-            (Submission::Activity(_), Some(r)) if r.accepted == Some(1) => Outcome::Accepted,
+            (Submission::Activity(_, n), Some(r)) if r.accepted == Some(*n) => Outcome::Accepted,
             _ => Outcome::Failed,
         },
         429 if receipt.and_then(|r| r.code).as_deref() == Some("event_quota_exceeded") => {

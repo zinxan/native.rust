@@ -26,16 +26,19 @@ async fn fail() -> StatusCode {
     panic!("Checkout panic")
 }
 
+async fn unavailable() -> (StatusCode, &'static str) {
+    (StatusCode::SERVICE_UNAVAILABLE, "Unavailable")
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let watch = Client::from_env()?;
     let app = Router::new()
         .route("/checkout/{id}", get(checkout))
         .route("/message", post(diagnostic))
-        .route(
-            "/unavailable",
-            get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "Unavailable") }),
-        )
+        .route("/unavailable", get(unavailable))
+        .route("/v1/orders/{id}", get(unavailable))
+        .route("/v2/orders/{id}", get(unavailable))
         .route("/panic", post(fail))
         .layer(middleware::from_fn_with_state(
             watch.clone(),

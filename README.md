@@ -7,7 +7,7 @@ Report errors from a Rust web service to a NativeWatch **Web** project. Use Rust
 Run this command in the directory containing your application's `Cargo.toml`.
 
 ```sh
-cargo add nativewatch --git https://github.com/zinxan/native.rust --tag v0.1.0
+cargo add nativewatch --git https://github.com/zinxan/native.rust --tag v0.1.1
 ```
 
 For manual reporting without Axum, add `--no-default-features` to the install command.
@@ -17,7 +17,7 @@ For manual reporting without Axum, add `--no-default-features` to the install co
 If you downloaded the NativeWatch Rust archive, use these commands instead. Keep the extracted crate in the project for subsequent builds.
 
 ```sh
-tar -xzf native-rust-0.1.0.tar.gz
+tar -xzf native-rust-0.1.1.tar.gz
 cargo add --path ./native-rust
 ```
 
@@ -83,10 +83,12 @@ With the environment above set to a development project, run `cargo run --exampl
 
 ## Privacy, usage and delivery
 
-- The middleware uses Axum's matched route template. It omits raw URLs, path parameters, unmatched paths, request headers, bodies, cookies, IP addresses, hostnames and absolute source paths. Messages, error strings and panic values can contain personal information. Use safe messages and gate reporting on visitor consent where required.
+- Loopback ingestion bypasses environment proxies. The middleware uses Axum's matched route template. It omits raw URLs, path parameters, unmatched paths, request headers, bodies, cookies, IP addresses, hostnames and absolute source paths. Messages, error strings and panic values can contain personal information. Use safe messages and gate reporting on visitor consent where required.
 - Set `NATIVEWATCH_CAPTURE_REQUESTS=true` to report method, route template, status and duration for completed requests. This is off by default. Each activity counts as an additional event.
 - Remote ingestion requires HTTPS. HTTP is allowed for loopback. The SDK never follows redirects. Rustls uses the bundled Mozilla root certificates. A self-hosted endpoint must present a chain trusted by those roots. Adding a private CA only to the host certificate store has no effect.
-- Clones share a 128-item in-memory queue. A full queue drops new work and manual capture returns an error. The worker retries transient failures once with the same ID, observes Retry-After up to 24 hours and treats exhausted quota as rejection. During server backoff longer than two seconds, submissions count as failed. The queue does not survive process termination.
+- Errors and optional request tracking have separate 128-entry queues and retry timers. The SDK batches up to 64 activities over 100 ms. A flush sends partial batches immediately. Counts reflect individual events, including every entry in a batch.
+- A full queue drops new work. A manual capture reports that failure to the caller. Each worker retries transient failures once using the original ID, honors Retry-After up to 24 hours and treats exhausted monthly quota as rejection. During backoff longer than two seconds, submissions to that worker count as failed. Queues are in memory only.
+- Set `NATIVEWATCH_RELEASE` to your application's deploy ID or Git SHA to filter errors by release. Automatic 5xx reports group by HTTP status, method and registered route, keeping `/v1/orders/{id}` and `/v2/orders/{id}` separate.
 - For browser JavaScript errors, use the hosted script with a separate **Browser** key and allowed origins. Never embed a Server key in HTML.
 
 MIT licensed.

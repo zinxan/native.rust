@@ -169,6 +169,7 @@ impl Client {
         level: Level,
         kind: &str,
         value: &str,
+        fingerprint: Option<Vec<String>>,
     ) -> Result<Uuid, Error> {
         self.capture(
             level,
@@ -178,7 +179,7 @@ impl Client {
                     value: self.clean(value),
                     frames: Vec::new(),
                 },
-                fingerprint: None,
+                fingerprint,
             },
         )
     }
