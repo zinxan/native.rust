@@ -148,6 +148,7 @@ fn run(config: &Config, local: bool, rx: Receiver<Job>, dropped: Arc<AtomicU64>)
 #[derive(serde::Serialize)]
 struct Batch {
     batch_id: uuid::Uuid,
+    allow_partial: bool,
     entries: Vec<Activity>,
 }
 
@@ -156,6 +157,7 @@ struct Batch {
 fn collect_batch(first: Activity, rx: &Receiver<Job>) -> (Batch, Option<Job>) {
     let mut batch = Batch {
         batch_id: uuid::Uuid::new_v4(),
+        allow_partial: true,
         entries: vec![first],
     };
     let until = Instant::now() + Duration::from_millis(100);

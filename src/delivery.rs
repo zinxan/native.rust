@@ -22,7 +22,7 @@ pub(crate) enum Submission {
 }
 
 enum Outcome {
-    Accepted,
+    Accepted(u32),
     Rejected,
     Failed,
     Retry(Duration),
@@ -79,7 +79,10 @@ impl Delivery {
             }
         }
         match result {
-            Outcome::Accepted => self.report.accepted += count,
+            Outcome::Accepted(admitted) => {
+                self.report.accepted += u64::from(admitted);
+                self.report.rejected += count - u64::from(admitted);
+            }
             Outcome::Rejected => self.report.rejected += count,
             _ => self.report.failed += count,
         }
@@ -119,9 +122,12 @@ fn send(agent: &ureq::Agent, config: &Config, item: &Submission) -> Outcome {
         .and_then(|bytes| serde_json::from_slice::<Receipt>(&bytes).ok());
     match res.status().as_u16() {
         202 => match (item, receipt) {
-            (Submission::Occurrence(id, _), Some(r)) if r.id == Some(*id) => Outcome::Accepted,
+            (Submission::Occurrence(id, _), Some(r)) if r.id == Some(*id) => Outcome::Accepted(1),
             #[cfg(feature = "axum")]
-            (Submission::Activity(_, n), Some(r)) if r.accepted == Some(*n) => Outcome::Accepted,
+            (Submission::Activity(_, n), Some(r)) => match r.accepted {
+                Some(admitted) if (1..=*n).contains(&admitted) => Outcome::Accepted(admitted),
+                _ => Outcome::Failed,
+            },
             _ => Outcome::Failed,
         },
         429 if receipt.and_then(|r| r.code).as_deref() == Some("event_quota_exceeded") => {
